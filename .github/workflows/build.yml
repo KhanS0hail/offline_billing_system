@@ -49,7 +49,7 @@ jobs:
   # 2. BUILD MACOS DESKTOP APP
   build-macos:
     name: Build macOS Desktop App
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
