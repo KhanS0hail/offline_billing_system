@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'database/database_helper.dart';
@@ -13,9 +14,12 @@ import 'screens/pin_lock_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   // Initialize SQLite database
   await DatabaseHelper.instance.database;
+
+  final backupService = BackupService();
+  DatabaseHelper.instance.onDataMutated = backupService.onDatabaseMutated;
 
   // Global Error Handler: Suppress debug overflow banners & render clean responsive layout fallbacks
   ErrorWidget.builder = (FlutterErrorDetails details) {
@@ -42,15 +46,49 @@ void main() async {
         ChangeNotifierProvider(create: (_) => ProductProvider()),
         ChangeNotifierProvider(create: (_) => InvoiceProvider()),
         ChangeNotifierProvider(create: (_) => AppLockService()),
-        ChangeNotifierProvider(create: (_) => BackupService()),
+        ChangeNotifierProvider<BackupService>.value(value: backupService),
       ],
       child: const BillingApp(),
     ),
   );
 }
 
-class BillingApp extends StatelessWidget {
+class BillingApp extends StatefulWidget {
   const BillingApp({super.key});
+
+  @override
+  State<BillingApp> createState() => _BillingAppState();
+}
+
+class _BillingAppState extends State<BillingApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        Provider.of<BackupService>(context, listen: false)
+            .runAutoBackupIfNeeded(),
+      );
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(
+        Provider.of<BackupService>(context, listen: false)
+            .runAutoBackupIfNeeded(),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -14,7 +16,32 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static Database? _database;
 
+  /// Optional callback fired after any persisted data write/update/delete.
+  VoidCallback? onDataMutated;
+
+  Future<void> _opLock = Future.value();
+
   DatabaseHelper._init();
+
+  Future<T> _synchronized<T>(Future<T> Function() action) {
+    final prev = _opLock;
+    final completer = Completer<void>();
+    _opLock = completer.future;
+    return prev.then((_) => action()).whenComplete(() {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+  }
+
+  void _notifyMutated() {
+    onDataMutated?.call();
+  }
+
+  Future<String> getDatabasePath() async {
+    final dbDir = await getApplicationDocumentsDirectory();
+    return join(dbDir.path, 'billing_system.db');
+  }
 
   Future<Database> get database async {
     if (_database != null) return _database!;
@@ -28,6 +55,89 @@ class DatabaseHelper {
       await _database!.close();
       _database = null;
     }
+  }
+
+  /// Creates an atomic, uncorrupted snapshot of the database at [destinationPath].
+  Future<File> exportSafeSnapshot(String destinationPath) async {
+    return _synchronized(() async {
+      final destFile = File(destinationPath);
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      await destFile.parent.create(recursive: true);
+
+      final db = await database;
+      bool snapshotCreated = false;
+
+      try {
+        final escaped = destinationPath.replaceAll("'", "''");
+        await db.execute("VACUUM INTO '$escaped'");
+        if (await destFile.exists() && await destFile.length() >= 16) {
+          snapshotCreated = true;
+        }
+      } catch (_) {
+        snapshotCreated = false;
+      }
+
+      if (!snapshotCreated) {
+        try {
+          await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+        } catch (_) {}
+
+        final dbPath = await getDatabasePath();
+        final liveFile = File(dbPath);
+        if (!await liveFile.exists()) {
+          throw StateError('Live database file does not exist.');
+        }
+
+        await close();
+        try {
+          await liveFile.copy(destinationPath);
+        } finally {
+          await database;
+        }
+      }
+
+      return destFile;
+    });
+  }
+
+  /// Validates [newDbFile], saves a local pre-restore safety copy, and replaces the active DB.
+  Future<void> replaceDatabaseFile(File newDbFile) async {
+    return _synchronized(() async {
+      final bytes = await newDbFile.readAsBytes();
+      if (bytes.length < 16) {
+        throw const FormatException('Backup file is too small to be a SQLite database.');
+      }
+      final header = String.fromCharCodes(bytes.sublist(0, 15));
+      if (!header.startsWith('SQLite format 3')) {
+        throw const FormatException('Selected file is not a valid SQLite 3 database.');
+      }
+
+      final dbDir = await getApplicationDocumentsDirectory();
+      final dbPath = join(dbDir.path, 'billing_system.db');
+      final safetyPath = join(dbDir.path, 'pre_restore_safety.db');
+
+      await close();
+
+      try {
+        final liveFile = File(dbPath);
+        if (await liveFile.exists()) {
+          await liveFile.copy(safetyPath);
+        }
+
+        for (final suffix in ['-wal', '-shm', '-journal']) {
+          final sidecar = File('$dbPath$suffix');
+          if (await sidecar.exists()) {
+            await sidecar.delete();
+          }
+        }
+
+        await newDbFile.copy(dbPath);
+      } finally {
+        await database;
+      }
+    });
   }
 
   Future<Database> _initDB(String filePath) async {
@@ -339,16 +449,19 @@ class DatabaseHelper {
   Future<int> saveCompany(Company company) async {
     final db = await instance.database;
     final existing = await getCompany();
+    final int res;
     if (existing == null) {
-      return await db.insert('company', company.toMap());
+      res = await db.insert('company', company.toMap());
     } else {
-      return await db.update(
+      res = await db.update(
         'company',
         company.toMap(),
         where: 'id = ?',
         whereArgs: [existing.id],
       );
     }
+    _notifyMutated();
+    return res;
   }
 
   // --- CUSTOMERS CRUD ---
@@ -360,26 +473,32 @@ class DatabaseHelper {
 
   Future<int> insertCustomer(Customer customer) async {
     final db = await instance.database;
-    return await db.insert('customers', customer.toMap());
+    final res = await db.insert('customers', customer.toMap());
+    _notifyMutated();
+    return res;
   }
 
   Future<int> updateCustomer(Customer customer) async {
     final db = await instance.database;
-    return await db.update(
+    final res = await db.update(
       'customers',
       customer.toMap(),
       where: 'id = ?',
       whereArgs: [customer.id],
     );
+    _notifyMutated();
+    return res;
   }
 
   Future<int> deleteCustomer(int id) async {
     final db = await instance.database;
-    return await db.delete(
+    final res = await db.delete(
       'customers',
       where: 'id = ?',
       whereArgs: [id],
     );
+    _notifyMutated();
+    return res;
   }
 
   // --- PRODUCTS CRUD ---
@@ -391,26 +510,32 @@ class DatabaseHelper {
 
   Future<int> insertProduct(Product product) async {
     final db = await instance.database;
-    return await db.insert('products', product.toMap());
+    final res = await db.insert('products', product.toMap());
+    _notifyMutated();
+    return res;
   }
 
   Future<int> updateProduct(Product product) async {
     final db = await instance.database;
-    return await db.update(
+    final res = await db.update(
       'products',
       product.toMap(),
       where: 'id = ?',
       whereArgs: [product.id],
     );
+    _notifyMutated();
+    return res;
   }
 
   Future<int> deleteProduct(int id) async {
     final db = await instance.database;
-    return await db.delete(
+    final res = await db.delete(
       'products',
       where: 'id = ?',
       whereArgs: [id],
     );
+    _notifyMutated();
+    return res;
   }
 
   // --- INVOICES CRUD ---
@@ -436,6 +561,7 @@ class DatabaseHelper {
       }
     });
 
+    _notifyMutated();
     return invoiceId;
   }
 
@@ -459,6 +585,8 @@ class DatabaseHelper {
         await txn.insert('invoice_items', itemMap);
       }
     });
+
+    _notifyMutated();
   }
 
   Future<List<Invoice>> getInvoices() async {
@@ -497,20 +625,24 @@ class DatabaseHelper {
     if (balanceAmount != null) updateData['balance_amount'] = balanceAmount;
     if (paymentDate != null) updateData['payment_date'] = paymentDate;
 
-    return await db.update(
+    final res = await db.update(
       'invoices',
       updateData,
       where: 'id = ?',
       whereArgs: [id],
     );
+    _notifyMutated();
+    return res;
   }
 
   Future<int> deleteInvoice(int id) async {
     final db = await instance.database;
-    return await db.transaction((txn) async {
+    final res = await db.transaction((txn) async {
       await txn.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
       return await txn.delete('invoices', where: 'id = ?', whereArgs: [id]);
     });
+    _notifyMutated();
+    return res;
   }
 
   // --- CUSTOMER PAYMENTS CRUD & FIFO KNOCK-OFF ---
@@ -536,6 +668,7 @@ class DatabaseHelper {
     final db = await instance.database;
     final id = await db.insert('customer_payments', payment.toMap());
     await recalculateCustomerInvoiceStatuses(payment.customerId);
+    _notifyMutated();
     return id;
   }
 
@@ -549,6 +682,7 @@ class DatabaseHelper {
       whereArgs: [payment.id],
     );
     await recalculateCustomerInvoiceStatuses(payment.customerId);
+    _notifyMutated();
     return res;
   }
 
@@ -556,6 +690,7 @@ class DatabaseHelper {
     final db = await instance.database;
     final res = await db.delete('customer_payments', where: 'id = ?', whereArgs: [id]);
     await recalculateCustomerInvoiceStatuses(customerId);
+    _notifyMutated();
     return res;
   }
 

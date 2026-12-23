@@ -262,6 +262,7 @@ class _SalesReportViewState extends State<SalesReportView> {
                   // Filter Mode Dropdown
                   DropdownButtonFormField<SalesFilterMode>(
                     value: _filterMode,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Report Period',
                       prefixIcon: Icon(Icons.filter_alt_rounded, color: Colors.blue),
@@ -270,15 +271,15 @@ class _SalesReportViewState extends State<SalesReportView> {
                     items: const [
                       DropdownMenuItem(
                         value: SalesFilterMode.monthly,
-                        child: Text('Monthly Sales Report'),
+                        child: Text('Monthly Sales Report', overflow: TextOverflow.ellipsis),
                       ),
                       DropdownMenuItem(
                         value: SalesFilterMode.yearly,
-                        child: Text('Yearly (Annual FY) Report'),
+                        child: Text('Yearly (Annual FY) Report', overflow: TextOverflow.ellipsis),
                       ),
                       DropdownMenuItem(
                         value: SalesFilterMode.customRange,
-                        child: Text('Custom Date Range Report'),
+                        child: Text('Custom Date Range Report', overflow: TextOverflow.ellipsis),
                       ),
                     ],
                     onChanged: (SalesFilterMode? mode) {
@@ -292,16 +293,17 @@ class _SalesReportViewState extends State<SalesReportView> {
                   // Summary Report Type Dropdown
                   DropdownButtonFormField<String>(
                     value: _selectedSummaryType,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Summary Report Type',
                       prefixIcon: Icon(Icons.summarize_rounded, color: Colors.indigo),
                       border: OutlineInputBorder(),
                     ),
                     items: const [
-                      DropdownMenuItem(value: 'Full Comprehensive', child: Text('Full Comprehensive Report (All Summaries)')),
-                      DropdownMenuItem(value: 'Invoice-Wise Only', child: Text('Invoice-Wise Sales Schedule Only')),
-                      DropdownMenuItem(value: 'Product-Wise Only', child: Text('Product-Wise Sales Summary Only')),
-                      DropdownMenuItem(value: 'Customer-Wise Only', child: Text('Customer-Wise Sales Summary Only')),
+                      DropdownMenuItem(value: 'Full Comprehensive', child: Text('Full Comprehensive Report', overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(value: 'Invoice-Wise Only', child: Text('Invoice-Wise Sales Schedule Only', overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(value: 'Product-Wise Only', child: Text('Product-Wise Sales Summary Only', overflow: TextOverflow.ellipsis)),
+                      DropdownMenuItem(value: 'Customer-Wise Only', child: Text('Customer-Wise Sales Summary Only', overflow: TextOverflow.ellipsis)),
                     ],
                     onChanged: (val) {
                       if (val != null) setState(() => _selectedSummaryType = val);
@@ -480,36 +482,39 @@ class _SalesReportViewState extends State<SalesReportView> {
           const SizedBox(height: 20),
 
           // 3. EXPORT BUTTON & SECTION TITLE
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              Text(
-                'Sales Performance (${_selectedSummaryType})',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              ElevatedButton.icon(
-                onPressed: filteredInvoices.isEmpty
-                    ? null
-                    : () => _openSalesReportPdfPreview(
-                          context,
-                          filteredInvoices: filteredInvoices,
-                          totalSales: totalSales,
-                          totalTaxable: totalTaxable,
-                          totalCgst: totalCgst,
-                          totalSgst: totalSgst,
-                          totalIgst: totalIgst,
-                          totalReceived: totalReceived,
-                          totalOutstanding: totalOutstanding,
-                          productSalesMap: productSalesMap,
-                          customerSalesMap: customerSalesMap,
-                        ),
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                label: const Text('PDF Preview & Print'),
-              ),
-            ],
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Text(
+                  'Sales Performance (${_selectedSummaryType})',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                ElevatedButton.icon(
+                  onPressed: filteredInvoices.isEmpty
+                      ? null
+                      : () => _openSalesReportPdfPreview(
+                            context,
+                            filteredInvoices: filteredInvoices,
+                            totalSales: totalSales,
+                            totalTaxable: totalTaxable,
+                            totalCgst: totalCgst,
+                            totalSgst: totalSgst,
+                            totalIgst: totalIgst,
+                            totalReceived: totalReceived,
+                            totalOutstanding: totalOutstanding,
+                            productSalesMap: productSalesMap,
+                            customerSalesMap: customerSalesMap,
+                          ),
+                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
+                  label: const Text('PDF Preview & Print'),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
 

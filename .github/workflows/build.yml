@@ -34,7 +34,11 @@ jobs:
         run: base64 -d android/app/debug.keystore.b64 > android/app/debug.keystore
 
       - name: Build Android Update APK
-        run: flutter build apk --debug
+        run: >
+          flutter build apk --debug
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_ID=${{ secrets.GDRIVE_DESKTOP_CLIENT_ID }}"
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_SECRET=${{ secrets.GDRIVE_DESKTOP_CLIENT_SECRET }}"
+          "--dart-define=GDRIVE_ANDROID_SERVER_CLIENT_ID=${{ secrets.GDRIVE_ANDROID_SERVER_CLIENT_ID }}"
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
@@ -63,7 +67,11 @@ jobs:
         run: flutter pub get
 
       - name: Build macOS Release App
-        run: flutter build macos --release
+        run: >
+          flutter build macos --release
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_ID=${{ secrets.GDRIVE_DESKTOP_CLIENT_ID }}"
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_SECRET=${{ secrets.GDRIVE_DESKTOP_CLIENT_SECRET }}"
+          "--dart-define=GDRIVE_ANDROID_SERVER_CLIENT_ID=${{ secrets.GDRIVE_ANDROID_SERVER_CLIENT_ID }}"
 
       - name: Zip macOS App
         run: |
@@ -97,7 +105,11 @@ jobs:
         run: flutter pub get
 
       - name: Build Windows Release EXE
-        run: flutter build windows --release
+        run: >
+          flutter build windows --release
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_ID=${{ secrets.GDRIVE_DESKTOP_CLIENT_ID }}"
+          "--dart-define=GDRIVE_DESKTOP_CLIENT_SECRET=${{ secrets.GDRIVE_DESKTOP_CLIENT_SECRET }}"
+          "--dart-define=GDRIVE_ANDROID_SERVER_CLIENT_ID=${{ secrets.GDRIVE_ANDROID_SERVER_CLIENT_ID }}"
 
       - name: Zip Windows Release Files
         shell: pwsh

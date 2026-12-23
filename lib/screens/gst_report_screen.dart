@@ -158,6 +158,7 @@ class _GstReportScreenState extends State<GstReportScreen> {
                       flex: 2,
                       child: DropdownButtonFormField<int>(
                         value: _selectedMonth,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Select Month',
                           prefixIcon: Icon(Icons.calendar_month),
@@ -166,7 +167,7 @@ class _GstReportScreenState extends State<GstReportScreen> {
                         items: List.generate(12, (index) {
                           return DropdownMenuItem(
                             value: index + 1,
-                            child: Text(_months[index]),
+                            child: Text(_months[index], overflow: TextOverflow.ellipsis),
                           );
                         }),
                         onChanged: (val) {
@@ -179,6 +180,7 @@ class _GstReportScreenState extends State<GstReportScreen> {
                       flex: 1,
                       child: DropdownButtonFormField<int>(
                         value: _selectedYear,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Year',
                           border: OutlineInputBorder(),
@@ -269,19 +271,25 @@ class _GstReportScreenState extends State<GstReportScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'GSTR-1 Sales Schedule (${_months[_selectedMonth - 1]} $_selectedYear)',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: () => _openGstPdfPreview(context),
-                          icon: const Icon(Icons.picture_as_pdf_rounded),
-                          label: const Text('PDF Preview & Print'),
-                        ),
-                      ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            'GSTR-1 Sales Schedule (${_months[_selectedMonth - 1]} $_selectedYear)',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
+                          ElevatedButton.icon(
+                            onPressed: () => _openGstPdfPreview(context),
+                            icon: const Icon(Icons.picture_as_pdf_rounded),
+                            label: const Text('PDF Preview & Print'),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
 
