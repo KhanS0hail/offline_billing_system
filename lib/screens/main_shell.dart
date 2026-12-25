@@ -1,15 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../theme/theme_provider.dart';
+
 import '../providers/company_provider.dart';
+import '../providers/customer_provider.dart';
 import '../providers/invoice_provider.dart';
 import '../providers/product_provider.dart';
-import '../providers/customer_provider.dart';
+import '../services/backup_service.dart';
+import '../theme/theme_provider.dart';
+import '../widgets/cloud_sync_ui.dart';
 import 'company_profile_screen.dart';
 import 'customers_screen.dart';
-import 'products_screen.dart';
 import 'invoices_screen.dart';
+import 'products_screen.dart';
 import 'reports_screen.dart';
 
 class MainShell extends StatefulWidget {
@@ -20,6 +24,7 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _selectedIndex = 0;
 
   final List<Widget> _screens = [
@@ -31,31 +36,87 @@ class _MainShellState extends State<MainShell> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_runStartupCloudSync());
+    });
+  }
+
+  Future<void> _runStartupCloudSync() async {
+    if (!mounted) return;
+    final backupService = Provider.of<BackupService>(context, listen: false);
+    final result = await backupService.syncOnAppLaunchOrResume(isResume: false);
+    if (!mounted) return;
+    await CloudSyncUi.handleSyncResult(context, result, isResume: false);
+  }
+
+  Future<void> _handleExplicitSaveAndExit({required bool fromDrawer}) async {
+    if (fromDrawer && (_scaffoldKey.currentState?.isDrawerOpen ?? false)) {
+      _scaffoldKey.currentState!.closeDrawer();
+    }
+    if (!mounted) return;
+    final shouldExit = await CloudSyncUi.performSaveAndExitFlow(
+      context,
+      explicitlyTriggered: true,
+    );
+    if (shouldExit) {
+      await CloudSyncUi.finalizeAndExitApp();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
     final isDesktop = MediaQuery.of(context).size.width >= 800;
 
-    return Scaffold(
-      appBar: isDesktop ? null : AppBar(
-        title: const Text('Billing System'),
-        actions: [
-          Switch(
-            value: themeProvider.isDarkMode,
-            onChanged: (value) => themeProvider.toggleTheme(value),
-          ),
-        ],
-      ),
-      drawer: isDesktop ? null : _buildDrawer(themeProvider),
-      body: Row(
-        children: [
-          if (isDesktop) _buildSidebar(themeProvider),
-          Expanded(
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: _screens,
+    return PopScope(
+      canPop: false,
+      // ignore: deprecated_member_use
+      onPopInvoked: (didPop) async {
+        if (didPop) return;
+        if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+          _scaffoldKey.currentState!.closeDrawer();
+          return;
+        }
+        final shouldExit = await CloudSyncUi.performSaveAndExitFlow(
+          context,
+          explicitlyTriggered: false,
+          skipPromptIfClean: false,
+        );
+        if (shouldExit) {
+          await CloudSyncUi.finalizeAndExitApp();
+        }
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        appBar: isDesktop
+            ? null
+            : AppBar(
+                title: const Text(
+                  'Billing System',
+                  overflow: TextOverflow.ellipsis,
+                ),
+                actions: [
+                  const DriveAppBarBadge(),
+                  Switch(
+                    value: themeProvider.isDarkMode,
+                    onChanged: (value) => themeProvider.toggleTheme(value),
+                  ),
+                ],
+              ),
+        drawer: isDesktop ? null : _buildDrawer(themeProvider),
+        body: Row(
+          children: [
+            if (isDesktop) _buildSidebar(themeProvider),
+            Expanded(
+              child: IndexedStack(
+                index: _selectedIndex,
+                children: _screens,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -66,8 +127,11 @@ class _MainShellState extends State<MainShell> {
         child: Column(
           children: [
             _buildCompanyHeader(),
-            const Divider(),
+            const DriveSidebarStatusCard(),
+            const Divider(height: 8),
             Expanded(child: _buildNavigationList(themeProvider)),
+            const Divider(height: 1),
+            _buildSaveAndExitTile(fromDrawer: true),
           ],
         ),
       ),
@@ -85,7 +149,7 @@ class _MainShellState extends State<MainShell> {
         final hasLogo = logoBase64 != null && logoBase64.isNotEmpty;
 
         return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
           child: Row(
             children: [
               Container(
@@ -103,7 +167,9 @@ class _MainShellState extends State<MainShell> {
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => Icon(
                             Icons.store_rounded,
-                            color: Theme.of(context).colorScheme.onPrimaryContainer,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onPrimaryContainer,
                             size: 28,
                           ),
                         ),
@@ -133,7 +199,10 @@ class _MainShellState extends State<MainShell> {
                       "Billing System",
                       style: TextStyle(
                         fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSurface
+                            .withOpacity(0.6),
                       ),
                     ),
                   ],
@@ -154,10 +223,13 @@ class _MainShellState extends State<MainShell> {
         child: Column(
           children: [
             _buildCompanyHeader(),
-            const Divider(),
+            const DriveSidebarStatusCard(),
+            const Divider(height: 8),
             Expanded(child: _buildNavigationList(themeProvider)),
+            const Divider(height: 1),
+            _buildSaveAndExitTile(fromDrawer: false),
             Padding(
-              padding: const EdgeInsets.all(16.0),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -168,10 +240,38 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ],
               ),
-            )
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSaveAndExitTile({required bool fromDrawer}) {
+    final backup = context.watch<BackupService>();
+    final hasPending = backup.hasUnsyncedChanges;
+
+    return ListTile(
+      dense: true,
+      leading: Icon(
+        Icons.exit_to_app_rounded,
+        color: hasPending ? Colors.orange.shade700 : null,
+      ),
+      title: const Text(
+        'Save & Exit',
+        style: TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: hasPending
+          ? Text(
+              backup.isDriveConnected
+                  ? 'Upload pending changes & close'
+                  : 'Local changes not backed up to Drive',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+            )
+          : null,
+      onTap: () => _handleExplicitSaveAndExit(fromDrawer: fromDrawer),
     );
   }
 
@@ -208,7 +308,8 @@ class _MainShellState extends State<MainShell> {
         }
 
         // Close drawer on mobile
-        if (MediaQuery.of(context).size.width < 800 && Navigator.canPop(context)) {
+        if (MediaQuery.of(context).size.width < 800 &&
+            Navigator.canPop(context)) {
           Navigator.pop(context);
         }
       },

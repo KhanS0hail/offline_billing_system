@@ -38,7 +38,7 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
   String? _signatureBase64;
 
   final ImagePicker _picker = ImagePicker();
-  int? _lastLoadedCompanyId;
+  int _lastLoadedVersion = -1;
   bool _hasPopulatedFromProvider = false;
 
   @override
@@ -116,7 +116,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
         TextEditingController(text: 'Interest @ 24% P.A. will be charged on all overdue payments.'),
       ];
     }
-    _lastLoadedCompanyId = comp.id;
     _hasPopulatedFromProvider = true;
   }
 
@@ -125,8 +124,9 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
     super.didChangeDependencies();
     final provider = Provider.of<CompanyProvider>(context);
     final comp = provider.company;
-    if (comp != null && (!_hasPopulatedFromProvider || comp.id != _lastLoadedCompanyId)) {
+    if (comp != null && (!_hasPopulatedFromProvider || _lastLoadedVersion != provider.reloadVersion)) {
       _populateFromCompany(comp);
+      _lastLoadedVersion = provider.reloadVersion;
     }
   }
 

@@ -329,11 +329,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> {
         return Consumer<ProductProvider>(
           builder: (context, prodProvider, child) {
             final products = prodProvider.products;
+            final mq = MediaQuery.of(context);
+            final dialogHeight = ((mq.size.height - mq.viewInsets.bottom) * 0.55).clamp(160.0, 420.0);
+
             return AlertDialog(
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Select Product'),
+                  const Expanded(
+                    child: Text('Select Product', overflow: TextOverflow.ellipsis),
+                  ),
                   TextButton.icon(
                     onPressed: () => _showQuickAddProductDialog(context, onAdded: () {
                       if (ctx.mounted) Navigator.pop(ctx);
@@ -343,11 +348,9 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> {
                   ),
                 ],
               ),
-              content: Container(
-                constraints: BoxConstraints(
-                  maxWidth: double.maxFinite,
-                  maxHeight: MediaQuery.of(context).size.height * 0.65,
-                ),
+              content: SizedBox(
+                width: 450,
+                height: dialogHeight,
                 child: Column(
                   children: [
                     TextField(
@@ -414,11 +417,16 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> {
         return Consumer<CustomerProvider>(
           builder: (context, custProvider, child) {
             final customers = custProvider.customers;
+            final mq = MediaQuery.of(context);
+            final dialogHeight = ((mq.size.height - mq.viewInsets.bottom) * 0.55).clamp(160.0, 420.0);
+
             return AlertDialog(
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Select Customer'),
+                  const Expanded(
+                    child: Text('Select Customer', overflow: TextOverflow.ellipsis),
+                  ),
                   TextButton.icon(
                     onPressed: () => _showQuickAddCustomerDialog(context),
                     icon: const Icon(Icons.person_add_alt_1, size: 18),
@@ -427,8 +435,8 @@ class _CreateInvoiceScreenState extends State<CreateInvoiceScreen> {
                 ],
               ),
               content: SizedBox(
-                width: double.maxFinite,
-                height: 400,
+                width: 450,
+                height: dialogHeight,
                 child: Column(
                   children: [
                     TextField(
@@ -1647,16 +1655,27 @@ class _InlineInvoiceItemRowState extends State<_InlineInvoiceItemRow> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setModalState) {
+            final mq = MediaQuery.of(context);
+            final dialogHeight = ((mq.size.height - mq.viewInsets.bottom) * 0.55).clamp(160.0, 420.0);
+
             return AlertDialog(
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.search, color: Colors.blue),
-                      SizedBox(width: 8),
-                      Text('Select Product', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                    ],
+                  const Expanded(
+                    child: Row(
+                      children: [
+                        Icon(Icons.search, color: Colors.blue),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Select Product',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   TextButton.icon(
                     onPressed: () {
@@ -1678,18 +1697,17 @@ class _InlineInvoiceItemRowState extends State<_InlineInvoiceItemRow> {
                       });
                     },
                     icon: const Icon(Icons.add, size: 16),
-                    label: const Text('+ Add New Product'),
+                    label: const Text('+ New Product'),
                   ),
                 ],
               ),
               content: SizedBox(
                 width: 450,
-                height: 420,
+                height: dialogHeight,
                 child: Column(
                   children: [
                     TextField(
                       controller: searchController,
-                      autofocus: true,
                       decoration: const InputDecoration(
                         hintText: 'Search product by name or HSN...',
                         prefixIcon: Icon(Icons.search),

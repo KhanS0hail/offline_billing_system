@@ -8,14 +8,17 @@ class AppLockService extends ChangeNotifier {
   bool _isLocked = false;
   bool _isPinSet = false;
   bool _isPinEnabled = false;
+  late final Future<void> _initFuture;
 
   bool get isLocked => _isLocked;
   bool get isPinSet => _isPinSet;
   bool get isPinEnabled => _isPinEnabled;
 
   AppLockService() {
-    _init();
+    _initFuture = _init();
   }
+
+  Future<void> ensureInitialized() => _initFuture;
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();

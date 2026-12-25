@@ -322,21 +322,23 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                     return name.contains(q) || phone.contains(q) || gstin.contains(q);
                   }).toList();
 
+            final mq = MediaQuery.of(context);
+            final availableHeight = mq.size.height - mq.viewInsets.bottom;
+            final dialogHeight = (availableHeight * 0.55).clamp(160.0, 420.0);
+
             return AlertDialog(
               title: const Text('Search & Select Customer'),
-              content: Container(
-                constraints: BoxConstraints(
-                  maxWidth: 450,
-                  maxHeight: MediaQuery.of(context).size.height * 0.65,
-                ),
+              content: SizedBox(
+                width: 450,
+                height: dialogHeight,
                 child: Column(
                   children: [
                     TextField(
-                      autofocus: true,
                       decoration: const InputDecoration(
                         hintText: 'Search by Name, Phone, or GSTIN...',
                         prefixIcon: Icon(Icons.search),
                         border: OutlineInputBorder(),
+                        isDense: true,
                       ),
                       onChanged: (val) => setPickerState(() => search = val),
                     ),

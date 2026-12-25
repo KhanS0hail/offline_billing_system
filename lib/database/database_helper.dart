@@ -12,6 +12,51 @@ import '../models/invoice.dart';
 import '../models/invoice_item.dart';
 import '../models/customer_payment.dart';
 
+class LocalDataSummary {
+  final bool hasCompany;
+  final int customerCount;
+  final int productCount;
+  final int invoiceCount;
+  final int paymentCount;
+
+  const LocalDataSummary({
+    required this.hasCompany,
+    required this.customerCount,
+    required this.productCount,
+    required this.invoiceCount,
+    required this.paymentCount,
+  });
+
+  bool get hasAnyData =>
+      hasCompany ||
+      customerCount > 0 ||
+      productCount > 0 ||
+      invoiceCount > 0 ||
+      paymentCount > 0;
+
+  String get shortDescription {
+    final parts = <String>[];
+    if (invoiceCount > 0) {
+      parts.add('$invoiceCount ${invoiceCount == 1 ? 'invoice' : 'invoices'}');
+    }
+    if (customerCount > 0) {
+      parts.add(
+          '$customerCount ${customerCount == 1 ? 'customer' : 'customers'}');
+    }
+    if (productCount > 0) {
+      parts.add('$productCount ${productCount == 1 ? 'product' : 'products'}');
+    }
+    if (paymentCount > 0) {
+      parts.add('$paymentCount ${paymentCount == 1 ? 'payment' : 'payments'}');
+    }
+    if (hasCompany) {
+      parts.add('company profile');
+    }
+    if (parts.isEmpty) return 'no local records';
+    return parts.join(', ');
+  }
+}
+
 class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static Database? _database;
@@ -137,6 +182,32 @@ class DatabaseHelper {
       } finally {
         await database;
       }
+    });
+  }
+
+  Future<int> _countRows(Database db, String table) async {
+    final res = await db.rawQuery('SELECT COUNT(*) FROM $table');
+    if (res.isEmpty || res.first.isEmpty) return 0;
+    return (res.first.values.first as num?)?.toInt() ?? 0;
+  }
+
+  /// Summarizes whether the local SQLite database contains user business data.
+  Future<LocalDataSummary> getLocalDataSummary() async {
+    return _synchronized(() async {
+      final db = await database;
+      final companyCnt = await _countRows(db, 'company');
+      final customerCnt = await _countRows(db, 'customers');
+      final productCnt = await _countRows(db, 'products');
+      final invoiceCnt = await _countRows(db, 'invoices');
+      final paymentCnt = await _countRows(db, 'customer_payments');
+
+      return LocalDataSummary(
+        hasCompany: companyCnt > 0,
+        customerCount: customerCnt,
+        productCount: productCnt,
+        invoiceCount: invoiceCnt,
+        paymentCount: paymentCnt,
+      );
     });
   }
 

@@ -5,9 +5,11 @@ import '../models/company.dart';
 class CompanyProvider extends ChangeNotifier {
   Company? _company;
   bool _isLoading = false;
+  int _reloadVersion = 0;
 
   Company? get company => _company;
   bool get isLoading => _isLoading;
+  int get reloadVersion => _reloadVersion;
 
   CompanyProvider() {
     loadCompany();
@@ -17,6 +19,7 @@ class CompanyProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     _company = await DatabaseHelper.instance.getCompany();
+    _reloadVersion++;
     _isLoading = false;
     notifyListeners();
   }

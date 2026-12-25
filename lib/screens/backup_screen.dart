@@ -1,13 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../providers/company_provider.dart';
-import '../providers/customer_provider.dart';
-import '../providers/invoice_provider.dart';
-import '../providers/product_provider.dart';
 import '../services/app_lock_service.dart';
 import '../services/backup_service.dart';
 import '../services/google_drive_service.dart';
+import '../widgets/cloud_sync_ui.dart';
 import 'pin_lock_screen.dart';
 
 class BackupScreen extends StatefulWidget {
@@ -19,10 +16,7 @@ class BackupScreen extends StatefulWidget {
 
 class _BackupScreenState extends State<BackupScreen> {
   void _reloadAllProviders(BuildContext context) {
-    Provider.of<CompanyProvider>(context, listen: false).loadCompany();
-    Provider.of<InvoiceProvider>(context, listen: false).loadInvoices();
-    Provider.of<CustomerProvider>(context, listen: false).loadCustomers();
-    Provider.of<ProductProvider>(context, listen: false).loadProducts();
+    CloudSyncUi.reloadAllAppProviders(context);
   }
 
   Future<void> _handleConnectDrive(
@@ -37,18 +31,52 @@ class _BackupScreenState extends State<BackupScreen> {
     }
 
     try {
-      await backupService.connectGoogleDrive();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              backupService.cloudStatus == CloudBackupStatus.synced
-                  ? 'Google Drive connected and initial backup uploaded!'
-                  : 'Google Drive connected (${backupService.connectedEmail ?? ''}).',
+      final result = await backupService.connectGoogleDrive();
+      if (!context.mounted) return;
+
+      switch (result.outcome) {
+        case CloudConnectSyncOutcome.restoredFromCloud:
+          _reloadAllProviders(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Google Drive connected & latest backup (${result.cloudEntry?.name ?? ''}) restored!',
+              ),
+              backgroundColor: Colors.green,
             ),
-            backgroundColor: Colors.green,
-          ),
-        );
+          );
+        case CloudConnectSyncOutcome.uploadedInitialBackup:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content:
+                  Text('Google Drive connected and initial backup uploaded!'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        case CloudConnectSyncOutcome.alreadyUpToDate:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Google Drive connected (${result.email}). Already up to date.',
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
+        case CloudConnectSyncOutcome.conflictNeedsResolution:
+          await CloudSyncUi.showCloudConflictDialog(
+            context,
+            cloudEntry: result.cloudEntry,
+            localSummary: result.localSummary,
+          );
+        case CloudConnectSyncOutcome.connectedWithoutSync:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Google Drive connected (${result.email}). Sync will retry when online.',
+              ),
+              backgroundColor: Colors.orange.shade800,
+            ),
+          );
       }
     } catch (e) {
       if (context.mounted) {
@@ -168,12 +196,12 @@ class _BackupScreenState extends State<BackupScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Restore from Google Drive'),
-        content: Container(
-          constraints: BoxConstraints(
-            maxWidth: 460,
-            maxHeight: MediaQuery.of(ctx).size.height * 0.65,
-          ),
-          width: double.maxFinite,
+        content: SizedBox(
+          width: 460,
+          height: ((MediaQuery.of(ctx).size.height -
+                      MediaQuery.of(ctx).viewInsets.bottom) *
+                  0.55)
+              .clamp(160.0, 420.0),
           child: FutureBuilder<List<DriveBackupEntry>>(
             future: backupsFuture,
             builder: (dialogCtx, snapshot) {
@@ -324,6 +352,10 @@ class _BackupScreenState extends State<BackupScreen> {
         icon = Icons.warning_amber_rounded;
         color = Colors.deepOrange;
         label = 'Reconnect Required';
+      case CloudBackupStatus.conflict:
+        icon = Icons.sync_problem_rounded;
+        color = Colors.deepOrange;
+        label = 'Conflict Detected';
       case CloudBackupStatus.error:
         icon = Icons.error_outline_rounded;
         color = Colors.red;
@@ -431,32 +463,61 @@ class _BackupScreenState extends State<BackupScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: backupService.cloudStatus ==
-                                  CloudBackupStatus.offlinePending
+                          color: (backupService.cloudStatus ==
+                                      CloudBackupStatus.offlinePending ||
+                                  backupService.cloudStatus ==
+                                      CloudBackupStatus.conflict)
                               ? Colors.orange.shade50
                               : Colors.red.shade50,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: backupService.cloudStatus ==
-                                    CloudBackupStatus.offlinePending
+                            color: (backupService.cloudStatus ==
+                                        CloudBackupStatus.offlinePending ||
+                                    backupService.cloudStatus ==
+                                        CloudBackupStatus.conflict)
                                 ? Colors.orange.shade200
                                 : Colors.red.shade200,
                           ),
                         ),
-                        child: Text(
-                          backupService.lastCloudError!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: backupService.cloudStatus ==
-                                    CloudBackupStatus.offlinePending
-                                ? Colors.orange.shade900
-                                : Colors.red.shade900,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              backupService.lastCloudError!,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: (backupService.cloudStatus ==
+                                            CloudBackupStatus.offlinePending ||
+                                        backupService.cloudStatus ==
+                                            CloudBackupStatus.conflict)
+                                    ? Colors.orange.shade900
+                                    : Colors.red.shade900,
+                              ),
+                            ),
+                            if (backupService.hasCloudConflict) ...[
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.deepOrange,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: backupService.isBusy
+                                      ? null
+                                      : () => CloudSyncUi.showCloudConflictDialog(
+                                          context),
+                                  icon: const Icon(Icons.sync_problem_rounded),
+                                  label: const Text('Resolve Sync Conflict'),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ],
                     const SizedBox(height: 14),
-                    if (!backupService.isDriveConnected) ...[
+                    if (!backupService.hasConfiguredDriveAccount) ...[
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton.icon(
@@ -521,13 +582,25 @@ class _BackupScreenState extends State<BackupScreen> {
                             ),
                             if (backupService.cloudStatus ==
                                 CloudBackupStatus.authRequired)
-                              TextButton.icon(
-                                onPressed: backupService.isBusy
-                                    ? null
-                                    : () => _handleConnectDrive(
-                                        context, backupService),
-                                icon: const Icon(Icons.refresh, size: 16),
-                                label: const Text('Reconnect'),
+                              Wrap(
+                                spacing: 4,
+                                children: [
+                                  TextButton.icon(
+                                    onPressed: backupService.isBusy
+                                        ? null
+                                        : () => _handleConnectDrive(
+                                            context, backupService),
+                                    icon: const Icon(Icons.refresh, size: 16),
+                                    label: const Text('Reconnect'),
+                                  ),
+                                  TextButton(
+                                    onPressed: backupService.isBusy
+                                        ? null
+                                        : () => backupService
+                                            .disconnectGoogleDrive(),
+                                    child: const Text('Sign Out'),
+                                  ),
+                                ],
                               )
                             else
                               TextButton(
@@ -620,25 +693,32 @@ class _BackupScreenState extends State<BackupScreen> {
                                     backupService.isCloudSyncing)
                                 ? null
                                 : () async {
+                                    if (backupService.hasCloudConflict) {
+                                      await CloudSyncUi.showCloudConflictDialog(
+                                          context);
+                                      return;
+                                    }
                                     final ok = await backupService
                                         .runAutoBackupIfNeeded(force: true);
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            ok
-                                                ? 'Cloud backup uploaded to Google Drive!'
-                                                : (backupService
-                                                        .lastCloudError ??
-                                                    'Cloud backup failed.'),
-                                          ),
-                                          backgroundColor: ok
-                                              ? Colors.green
-                                              : Colors.orange.shade800,
-                                        ),
-                                      );
+                                    if (!context.mounted) return;
+                                    if (!ok && backupService.hasCloudConflict) {
+                                      await CloudSyncUi.showCloudConflictDialog(
+                                          context);
+                                      return;
                                     }
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          ok
+                                              ? 'Cloud backup uploaded to Google Drive!'
+                                              : (backupService.lastCloudError ??
+                                                  'Cloud backup failed.'),
+                                        ),
+                                        backgroundColor: ok
+                                            ? Colors.green
+                                            : Colors.orange.shade800,
+                                      ),
+                                    );
                                   },
                             icon: backupService.isCloudSyncing
                                 ? const SizedBox(

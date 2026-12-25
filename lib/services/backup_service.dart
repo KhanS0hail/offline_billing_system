@@ -24,7 +24,60 @@ enum CloudBackupStatus {
   synced,
   offlinePending,
   authRequired,
+  conflict,
   error,
+}
+
+enum CloudConnectSyncOutcome {
+  restoredFromCloud,
+  uploadedInitialBackup,
+  alreadyUpToDate,
+  conflictNeedsResolution,
+  connectedWithoutSync,
+}
+
+class CloudConnectResult {
+  final String email;
+  final CloudConnectSyncOutcome outcome;
+  final DriveBackupEntry? cloudEntry;
+  final LocalDataSummary? localSummary;
+
+  const CloudConnectResult({
+    required this.email,
+    required this.outcome,
+    this.cloudEntry,
+    this.localSummary,
+  });
+}
+
+enum StartupSyncOutcome {
+  skippedNotConnected,
+  skippedBusy,
+  alreadyUpToDate,
+  restoredLatestFromCloud,
+  uploadedPendingLocalChanges,
+  noCloudBackupsYet,
+  conflictDetected,
+  offline,
+  authExpired,
+  error,
+}
+
+class StartupSyncResult {
+  final StartupSyncOutcome outcome;
+  final DriveBackupEntry? cloudEntry;
+  final LocalDataSummary? localSummary;
+  final String? message;
+
+  const StartupSyncResult({
+    required this.outcome,
+    this.cloudEntry,
+    this.localSummary,
+    this.message,
+  });
+
+  bool get didRestoreDatabase =>
+      outcome == StartupSyncOutcome.restoredLatestFromCloud;
 }
 
 class BackupService extends ChangeNotifier {
@@ -39,19 +92,26 @@ class BackupService extends ChangeNotifier {
   static const String _keyLastCloudBackupEpoch =
       'gdrive_last_cloud_backup_epoch_ms';
   static const String _keyLastCloudError = 'gdrive_last_cloud_error';
+  static const String _keyLastSyncedCloudFileId =
+      'gdrive_last_synced_cloud_file_id';
 
   static const int defaultCloudKeepCount = 10;
   static const Duration _onChangeDebounce = Duration(seconds: 15);
+  static const Duration _resumeCheckCooldown = Duration(seconds: 20);
 
   final GoogleDriveService _driveService = GoogleDriveService();
 
   late final Future<void> _initFuture;
   Timer? _debounceTimer;
+  Future<bool>? _inFlightBackupFuture;
+  Future<StartupSyncResult>? _inFlightStartupSyncFuture;
+  DateTime? _lastCloudCheckAt;
 
   String? _lastBackupTimestamp;
   bool _isBusy = false;
   bool _isCloudSyncing = false;
   bool _isRestoring = false;
+  int _mutationGeneration = 0;
 
   bool _autoBackupEnabled = false;
   AutoBackupFrequency _autoBackupFrequency = AutoBackupFrequency.onChange;
@@ -59,29 +119,53 @@ class BackupService extends ChangeNotifier {
   String? _connectedEmail;
   String? _lastCloudBackupTimestamp;
   int? _lastCloudBackupEpochMs;
+  String? _lastSyncedCloudFileId;
   CloudBackupStatus _cloudStatus = CloudBackupStatus.disconnected;
   String? _lastCloudError;
+  DriveBackupEntry? _pendingConflictCloudEntry;
+  LocalDataSummary? _pendingConflictLocalSummary;
 
   GoogleDriveService get driveService => _driveService;
   String? get lastBackupTimestamp => _lastBackupTimestamp;
   bool get isBusy => _isBusy;
   bool get isCloudSyncing => _isCloudSyncing;
+  bool get isRestoring => _isRestoring;
 
   bool get autoBackupEnabled => _autoBackupEnabled;
   AutoBackupFrequency get autoBackupFrequency => _autoBackupFrequency;
   bool get hasUnsyncedChanges => _hasUnsyncedChanges;
   String? get connectedEmail => _connectedEmail;
   String? get lastCloudBackupTimestamp => _lastCloudBackupTimestamp;
+  String? get lastSyncedCloudFileId => _lastSyncedCloudFileId;
   CloudBackupStatus get cloudStatus => _cloudStatus;
   String? get lastCloudError => _lastCloudError;
+  DriveBackupEntry? get pendingConflictCloudEntry => _pendingConflictCloudEntry;
+  LocalDataSummary? get pendingConflictLocalSummary =>
+      _pendingConflictLocalSummary;
+  bool get hasCloudConflict =>
+      _cloudStatus == CloudBackupStatus.conflict &&
+      _pendingConflictCloudEntry != null;
 
   bool get isDriveConnected =>
+      _connectedEmail != null &&
+      _connectedEmail!.isNotEmpty &&
+      _cloudStatus != CloudBackupStatus.disconnected &&
+      _cloudStatus != CloudBackupStatus.authRequired;
+
+  bool get hasConfiguredDriveAccount =>
       _connectedEmail != null &&
       _connectedEmail!.isNotEmpty &&
       _cloudStatus != CloudBackupStatus.disconnected;
 
   BackupService() {
     _initFuture = _init();
+  }
+
+  Future<void> ensureInitialized() => _initFuture;
+
+  void cancelPendingDebounce() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
   }
 
   Future<void> _init() async {
@@ -92,6 +176,7 @@ class BackupService extends ChangeNotifier {
     _lastCloudBackupTimestamp = prefs.getString(_keyLastCloudBackupTime);
     _lastCloudBackupEpochMs = prefs.getInt(_keyLastCloudBackupEpoch);
     _lastCloudError = prefs.getString(_keyLastCloudError);
+    _lastSyncedCloudFileId = prefs.getString(_keyLastSyncedCloudFileId);
 
     final freqStr = prefs.getString(_keyAutoBackupFrequency);
     _autoBackupFrequency = _parseFrequency(freqStr);
@@ -102,7 +187,8 @@ class BackupService extends ChangeNotifier {
     if (_connectedEmail != null && _connectedEmail!.isNotEmpty && hasSession) {
       if (_hasUnsyncedChanges) {
         _cloudStatus = CloudBackupStatus.offlinePending;
-      } else if (_lastCloudBackupTimestamp != null) {
+      } else if (_lastCloudBackupTimestamp != null ||
+          _lastSyncedCloudFileId != null) {
         _cloudStatus = CloudBackupStatus.synced;
       } else {
         _cloudStatus = CloudBackupStatus.idle;
@@ -136,8 +222,35 @@ class BackupService extends ChangeNotifier {
     return '${dt.year}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}_${dt.hour.toString().padLeft(2, '0')}${dt.minute.toString().padLeft(2, '0')}${dt.second.toString().padLeft(2, '0')}';
   }
 
+  bool _isSameAsLocalSyncedBackup(DriveBackupEntry latestCloud) {
+    if (_lastSyncedCloudFileId != null) {
+      return latestCloud.id == _lastSyncedCloudFileId;
+    }
+    // Compatibility path for devices upgrading from an older build that stored
+    // lastCloudBackupEpochMs without lastSyncedCloudFileId.
+    if (_lastCloudBackupEpochMs != null && latestCloud.modifiedTime != null) {
+      final cloudMs = latestCloud.modifiedTime!.millisecondsSinceEpoch;
+      return cloudMs <= _lastCloudBackupEpochMs! + 15000;
+    }
+    return false;
+  }
+
+  void _setConflictState(
+    DriveBackupEntry latestCloud,
+    LocalDataSummary localSummary,
+  ) {
+    _pendingConflictCloudEntry = latestCloud;
+    _pendingConflictLocalSummary = localSummary;
+    _cloudStatus = CloudBackupStatus.conflict;
+    _lastCloudError =
+        'Google Drive has a newer backup (${latestCloud.name}) while this device has local data.';
+  }
+
   /// Called by DatabaseHelper whenever any DB write occurs.
   void onDatabaseMutated() {
+    if (!_isRestoring) {
+      _mutationGeneration++;
+    }
     unawaited(_handleDatabaseMutated());
   }
 
@@ -149,7 +262,9 @@ class BackupService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyDirtyFlag, true);
 
-    if (!_autoBackupEnabled || _cloudStatus == CloudBackupStatus.disconnected) {
+    if (!_autoBackupEnabled ||
+        !isDriveConnected ||
+        _cloudStatus == CloudBackupStatus.conflict) {
       notifyListeners();
       return;
     }
@@ -190,9 +305,10 @@ class BackupService extends ChangeNotifier {
     }
   }
 
-  /// Connects the user's Google account and triggers an initial cloud backup.
-  Future<void> connectGoogleDrive() async {
+  /// Connects the user's Google account and auto-syncs safely based on cloud/local state.
+  Future<CloudConnectResult> connectGoogleDrive() async {
     await _initFuture;
+    cancelPendingDebounce();
     _isBusy = true;
     _lastCloudError = null;
     notifyListeners();
@@ -202,7 +318,7 @@ class BackupService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
 
       _connectedEmail = email;
-      _cloudStatus = CloudBackupStatus.idle;
+      _cloudStatus = CloudBackupStatus.syncing;
       await prefs.remove(_keyLastCloudError);
 
       final userAlreadyChose =
@@ -211,27 +327,105 @@ class BackupService extends ChangeNotifier {
         _autoBackupEnabled = true;
         await prefs.setBool(_keyAutoBackupEnabled, true);
       }
-
-      _isBusy = false;
       notifyListeners();
 
-      // Run an immediate initial cloud backup right after connecting.
-      await runAutoBackupIfNeeded(force: true);
-    } catch (e) {
-      _isBusy = false;
-      if (e is DriveConfigException) {
+      DriveBackupEntry? latestCloud;
+      try {
+        latestCloud = await _driveService.getLatestBackup();
+      } on DriveOfflineException catch (e) {
+        _cloudStatus = _hasUnsyncedChanges
+            ? CloudBackupStatus.offlinePending
+            : CloudBackupStatus.idle;
         _lastCloudError = e.message;
-      } else {
-        _lastCloudError = e.toString();
+        await prefs.setString(_keyLastCloudError, e.message);
+        return CloudConnectResult(
+          email: email,
+          outcome: CloudConnectSyncOutcome.connectedWithoutSync,
+        );
       }
-      notifyListeners();
+
+      _lastCloudCheckAt = DateTime.now();
+      final localSummary = await DatabaseHelper.instance.getLocalDataSummary();
+
+      if (latestCloud == null) {
+        final uploaded = await _uploadSnapshotDirect();
+        return CloudConnectResult(
+          email: email,
+          outcome: CloudConnectSyncOutcome.uploadedInitialBackup,
+          cloudEntry: uploaded,
+          localSummary: localSummary,
+        );
+      }
+
+      if (_isSameAsLocalSyncedBackup(latestCloud)) {
+        _lastSyncedCloudFileId = latestCloud.id;
+        await prefs.setString(_keyLastSyncedCloudFileId, latestCloud.id);
+        if (_hasUnsyncedChanges) {
+          final uploaded = await _uploadSnapshotDirect();
+          return CloudConnectResult(
+            email: email,
+            outcome: CloudConnectSyncOutcome.uploadedInitialBackup,
+            cloudEntry: uploaded,
+            localSummary: localSummary,
+          );
+        }
+        _pendingConflictCloudEntry = null;
+        _pendingConflictLocalSummary = null;
+        _cloudStatus = CloudBackupStatus.synced;
+        return CloudConnectResult(
+          email: email,
+          outcome: CloudConnectSyncOutcome.alreadyUpToDate,
+          cloudEntry: latestCloud,
+          localSummary: localSummary,
+        );
+      }
+
+      // First-time connect on a completely fresh/empty device -> auto-restore latest from Drive!
+      if (!localSummary.hasAnyData) {
+        await _restoreEntryInternal(latestCloud);
+        return CloudConnectResult(
+          email: email,
+          outcome: CloudConnectSyncOutcome.restoredFromCloud,
+          cloudEntry: latestCloud,
+          localSummary: localSummary,
+        );
+      }
+
+      // Device already has local data AND Drive has a different backup -> ask user.
+      _setConflictState(latestCloud, localSummary);
+      await prefs.setString(_keyLastCloudError, _lastCloudError!);
+      return CloudConnectResult(
+        email: email,
+        outcome: CloudConnectSyncOutcome.conflictNeedsResolution,
+        cloudEntry: latestCloud,
+        localSummary: localSummary,
+      );
+    } on DriveAuthExpiredException catch (e) {
+      _cloudStatus =
+          (_connectedEmail != null && _connectedEmail!.isNotEmpty)
+              ? CloudBackupStatus.authRequired
+              : CloudBackupStatus.disconnected;
+      _lastCloudError = e.message;
       rethrow;
+    } on DriveOfflineException catch (e) {
+      _lastCloudError = e.message;
+      rethrow;
+    } on DriveConfigException catch (e) {
+      _lastCloudError = e.message;
+      rethrow;
+    } catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
+      _lastCloudError = e.toString();
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
     }
   }
 
   Future<void> disconnectGoogleDrive() async {
     await _initFuture;
-    _debounceTimer?.cancel();
+    cancelPendingDebounce();
     _isBusy = true;
     notifyListeners();
 
@@ -241,13 +435,206 @@ class BackupService extends ChangeNotifier {
       _connectedEmail = null;
       _cloudStatus = CloudBackupStatus.disconnected;
       _lastCloudError = null;
+      _lastCloudBackupTimestamp = null;
+      _lastCloudBackupEpochMs = null;
+      _lastSyncedCloudFileId = null;
+      _pendingConflictCloudEntry = null;
+      _pendingConflictLocalSummary = null;
       _autoBackupEnabled = false;
       await prefs.setBool(_keyAutoBackupEnabled, false);
       await prefs.remove(_keyLastCloudError);
+      await prefs.remove(_keyLastCloudBackupTime);
+      await prefs.remove(_keyLastCloudBackupEpoch);
+      await prefs.remove(_keyLastSyncedCloudFileId);
     } finally {
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// Checks Google Drive on app launch or resume and automatically pulls newer backups
+  /// or pushes local changes when safe. Flags conflicts without overwriting data.
+  Future<StartupSyncResult> syncOnAppLaunchOrResume({bool isResume = false}) {
+    if (_inFlightStartupSyncFuture != null) {
+      return _inFlightStartupSyncFuture!;
+    }
+    final future = _syncOnAppLaunchOrResumeInternal(isResume: isResume);
+    _inFlightStartupSyncFuture = future;
+    future.whenComplete(() {
+      if (identical(_inFlightStartupSyncFuture, future)) {
+        _inFlightStartupSyncFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<StartupSyncResult> _syncOnAppLaunchOrResumeInternal({
+    required bool isResume,
+  }) async {
+    await _initFuture;
+
+    if (_isBusy || _isRestoring || _isCloudSyncing) {
+      return const StartupSyncResult(outcome: StartupSyncOutcome.skippedBusy);
+    }
+
+    if (isResume &&
+        _lastCloudCheckAt != null &&
+        DateTime.now().difference(_lastCloudCheckAt!) < _resumeCheckCooldown) {
+      return const StartupSyncResult(outcome: StartupSyncOutcome.skippedBusy);
+    }
+
+    if (!hasConfiguredDriveAccount) {
+      return const StartupSyncResult(
+        outcome: StartupSyncOutcome.skippedNotConnected,
+      );
+    }
+
+    final hasSession = await _driveService.hasSavedSession();
+    if (!hasSession) {
+      _cloudStatus = CloudBackupStatus.authRequired;
+      _lastCloudError =
+          'Google Drive session expired. Please reconnect your account.';
+      notifyListeners();
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.authExpired,
+        message: _lastCloudError,
+      );
+    }
+
+    _isCloudSyncing = true;
+    _cloudStatus = CloudBackupStatus.syncing;
+    _lastCloudError = null;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      final latestCloud = await _driveService.getLatestBackup();
+      _lastCloudCheckAt = DateTime.now();
+      final localSummary = await DatabaseHelper.instance.getLocalDataSummary();
+
+      if (latestCloud == null) {
+        if ((_hasUnsyncedChanges || localSummary.hasAnyData) &&
+            _autoBackupEnabled) {
+          final uploaded = await _uploadSnapshotDirect();
+          return StartupSyncResult(
+            outcome: StartupSyncOutcome.uploadedPendingLocalChanges,
+            cloudEntry: uploaded,
+            localSummary: localSummary,
+          );
+        }
+        _cloudStatus = _hasUnsyncedChanges
+            ? CloudBackupStatus.offlinePending
+            : CloudBackupStatus.idle;
+        return StartupSyncResult(
+          outcome: StartupSyncOutcome.noCloudBackupsYet,
+          localSummary: localSummary,
+        );
+      }
+
+      if (_isSameAsLocalSyncedBackup(latestCloud)) {
+        if (_lastSyncedCloudFileId == null) {
+          _lastSyncedCloudFileId = latestCloud.id;
+          await prefs.setString(_keyLastSyncedCloudFileId, latestCloud.id);
+        }
+        _pendingConflictCloudEntry = null;
+        _pendingConflictLocalSummary = null;
+
+        if (_hasUnsyncedChanges &&
+            _autoBackupEnabled &&
+            _isDueForScheduledBackup()) {
+          final uploaded = await _uploadSnapshotDirect();
+          return StartupSyncResult(
+            outcome: StartupSyncOutcome.uploadedPendingLocalChanges,
+            cloudEntry: uploaded,
+            localSummary: localSummary,
+          );
+        }
+
+        _cloudStatus = _hasUnsyncedChanges
+            ? CloudBackupStatus.offlinePending
+            : CloudBackupStatus.synced;
+        return StartupSyncResult(
+          outcome: StartupSyncOutcome.alreadyUpToDate,
+          cloudEntry: latestCloud,
+          localSummary: localSummary,
+        );
+      }
+
+      // Newer/different backup exists on Drive!
+      final canAutoPullCloud =
+          (!_hasUnsyncedChanges &&
+              (_lastSyncedCloudFileId != null ||
+                  _lastCloudBackupEpochMs != null)) ||
+          (!localSummary.hasAnyData && !_hasUnsyncedChanges);
+
+      if (canAutoPullCloud) {
+        await _restoreEntryInternal(latestCloud);
+        return StartupSyncResult(
+          outcome: StartupSyncOutcome.restoredLatestFromCloud,
+          cloudEntry: latestCloud,
+          localSummary: localSummary,
+        );
+      }
+
+      _setConflictState(latestCloud, localSummary);
+      await prefs.setString(_keyLastCloudError, _lastCloudError!);
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.conflictDetected,
+        cloudEntry: latestCloud,
+        localSummary: localSummary,
+        message: _lastCloudError,
+      );
+    } on DriveOfflineException catch (e) {
+      _cloudStatus = _hasUnsyncedChanges
+          ? CloudBackupStatus.offlinePending
+          : (_lastSyncedCloudFileId != null
+              ? CloudBackupStatus.synced
+              : CloudBackupStatus.idle);
+      _lastCloudError = e.message;
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.offline,
+        message: e.message,
+      );
+    } on DriveAuthExpiredException catch (e) {
+      _cloudStatus = CloudBackupStatus.authRequired;
+      _lastCloudError = e.message;
+      await prefs.setString(_keyLastCloudError, e.message);
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.authExpired,
+        message: e.message,
+      );
+    } on DriveConfigException catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
+      _lastCloudError = e.message;
+      await prefs.setString(_keyLastCloudError, e.message);
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.error,
+        message: e.message,
+      );
+    } catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
+      _lastCloudError = e.toString();
+      await prefs.setString(_keyLastCloudError, _lastCloudError!);
+      return StartupSyncResult(
+        outcome: StartupSyncOutcome.error,
+        message: _lastCloudError,
+      );
+    } finally {
+      _isCloudSyncing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Flushes any debounced pending upload when the mobile app goes to background.
+  Future<void> flushPendingAutoBackupOnPause() async {
+    await _initFuture;
+    if (_isBusy || _isRestoring) return;
+    if (!_autoBackupEnabled || !isDriveConnected || !_hasUnsyncedChanges) {
+      return;
+    }
+    if (_cloudStatus == CloudBackupStatus.conflict) return;
+    cancelPendingDebounce();
+    await runAutoBackupIfNeeded(force: true);
   }
 
   bool _isDueForScheduledBackup() {
@@ -268,10 +655,24 @@ class BackupService extends ChangeNotifier {
   }
 
   /// Checks whether a Google Drive backup should run and uploads an atomic DB snapshot.
-  Future<bool> runAutoBackupIfNeeded({bool force = false}) async {
+  /// If an upload is already in progress, awaits the in-flight upload cleanly.
+  Future<bool> runAutoBackupIfNeeded({
+    bool force = false,
+    bool allowOverwriteConflict = false,
+  }) async {
     await _initFuture;
-    if (_isCloudSyncing || _isRestoring) return false;
+    if (_isRestoring) return false;
+
+    if (_isCloudSyncing && _inFlightBackupFuture != null) {
+      final inFlightResult = await _inFlightBackupFuture!;
+      if (!force || !_hasUnsyncedChanges) {
+        return inFlightResult;
+      }
+    }
+
     if (!force && !_autoBackupEnabled) return false;
+
+    if (!hasConfiguredDriveAccount) return false;
 
     final hasSession = await _driveService.hasSavedSession();
     if (!hasSession) {
@@ -286,13 +687,79 @@ class BackupService extends ChangeNotifier {
       return false;
     }
 
+    cancelPendingDebounce();
+    final future = _performUpload(
+      allowOverwriteConflict: allowOverwriteConflict,
+    );
+    _inFlightBackupFuture = future;
+    future.whenComplete(() {
+      if (identical(_inFlightBackupFuture, future)) {
+        _inFlightBackupFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<bool> _performUpload({required bool allowOverwriteConflict}) async {
     _isCloudSyncing = true;
     _cloudStatus = CloudBackupStatus.syncing;
     _lastCloudError = null;
     notifyListeners();
 
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      if (!allowOverwriteConflict) {
+        final latestCloud = await _driveService.getLatestBackup();
+        _lastCloudCheckAt = DateTime.now();
+
+        if (latestCloud != null) {
+          if (_isSameAsLocalSyncedBackup(latestCloud)) {
+            if (_lastSyncedCloudFileId == null) {
+              _lastSyncedCloudFileId = latestCloud.id;
+              await prefs.setString(_keyLastSyncedCloudFileId, latestCloud.id);
+            }
+          } else {
+            final localSummary =
+                await DatabaseHelper.instance.getLocalDataSummary();
+            _setConflictState(latestCloud, localSummary);
+            await prefs.setString(_keyLastCloudError, _lastCloudError!);
+            return false;
+          }
+        }
+      }
+
+      await _uploadSnapshotDirect();
+      return true;
+    } on DriveOfflineException catch (e) {
+      _cloudStatus = CloudBackupStatus.offlinePending;
+      _lastCloudError = e.message;
+      await prefs.setString(_keyLastCloudError, e.message);
+      return false;
+    } on DriveAuthExpiredException catch (e) {
+      _cloudStatus = CloudBackupStatus.authRequired;
+      _lastCloudError = e.message;
+      await prefs.setString(_keyLastCloudError, e.message);
+      return false;
+    } on DriveConfigException catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
+      _lastCloudError = e.message;
+      await prefs.setString(_keyLastCloudError, e.message);
+      return false;
+    } catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
+      _lastCloudError = e.toString();
+      await prefs.setString(_keyLastCloudError, _lastCloudError!);
+      return false;
+    } finally {
+      _isCloudSyncing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<DriveBackupEntry> _uploadSnapshotDirect() async {
     File? tempSnapshot;
     try {
+      final exportGeneration = _mutationGeneration;
       final now = DateTime.now();
       final stamp = _fileTimestamp(now);
       final platformTag = _driveService.currentPlatformLabel;
@@ -303,57 +770,93 @@ class BackupService extends ChangeNotifier {
 
       tempSnapshot = await DatabaseHelper.instance.exportSafeSnapshot(tempPath);
 
-      await _driveService.uploadBackupFile(
+      final uploaded = await _driveService.uploadBackupFile(
         tempSnapshot,
         fileName,
         keepCount: defaultCloudKeepCount,
       );
 
-      final formatted = _formatDateTime(now);
+      final epochMs =
+          uploaded.modifiedTime?.millisecondsSinceEpoch ??
+          now.millisecondsSinceEpoch;
+      final formatted = _formatDateTime(uploaded.modifiedTime ?? now);
+      final hasNewerLocalMutations = _mutationGeneration != exportGeneration;
+
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyLastCloudBackupTime, formatted);
-      await prefs.setInt(_keyLastCloudBackupEpoch, now.millisecondsSinceEpoch);
-      await prefs.setBool(_keyDirtyFlag, false);
+      await prefs.setInt(_keyLastCloudBackupEpoch, epochMs);
+      await prefs.setString(_keyLastSyncedCloudFileId, uploaded.id);
+      await prefs.setBool(_keyDirtyFlag, hasNewerLocalMutations);
       await prefs.remove(_keyLastCloudError);
 
       _lastCloudBackupTimestamp = formatted;
-      _lastCloudBackupEpochMs = now.millisecondsSinceEpoch;
-      _hasUnsyncedChanges = false;
-      _cloudStatus = CloudBackupStatus.synced;
+      _lastCloudBackupEpochMs = epochMs;
+      _lastSyncedCloudFileId = uploaded.id;
+      _lastCloudCheckAt = DateTime.now();
+      _hasUnsyncedChanges = hasNewerLocalMutations;
+      _pendingConflictCloudEntry = null;
+      _pendingConflictLocalSummary = null;
+      _cloudStatus = hasNewerLocalMutations
+          ? CloudBackupStatus.offlinePending
+          : CloudBackupStatus.synced;
       _lastCloudError = null;
-      return true;
-    } on DriveOfflineException catch (e) {
-      _cloudStatus = CloudBackupStatus.offlinePending;
-      _lastCloudError = e.message;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyLastCloudError, e.message);
-      return false;
-    } on DriveAuthExpiredException catch (e) {
-      _cloudStatus = CloudBackupStatus.authRequired;
-      _lastCloudError = e.message;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyLastCloudError, e.message);
-      return false;
-    } on DriveConfigException catch (e) {
-      _cloudStatus = CloudBackupStatus.error;
-      _lastCloudError = e.message;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyLastCloudError, e.message);
-      return false;
-    } catch (e) {
-      _cloudStatus = CloudBackupStatus.error;
-      _lastCloudError = e.toString();
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyLastCloudError, _lastCloudError!);
-      return false;
+      return uploaded;
     } finally {
       if (tempSnapshot != null && await tempSnapshot.exists()) {
         try {
           await tempSnapshot.delete();
         } catch (_) {}
       }
-      _isCloudSyncing = false;
-      notifyListeners();
+    }
+  }
+
+  Future<void> _restoreEntryInternal(DriveBackupEntry entry) async {
+    final prevRestoring = _isRestoring;
+    _isRestoring = true;
+    File? downloadedFile;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final tempPath = p.join(
+        tempDir.path,
+        'restore_${DateTime.now().millisecondsSinceEpoch}.db',
+      );
+
+      downloadedFile =
+          await _driveService.downloadBackupFile(entry.id, tempPath);
+
+      await DatabaseHelper.instance.replaceDatabaseFile(downloadedFile);
+
+      final now = DateTime.now();
+      final formattedLocalRestore = _formatDateTime(now);
+      final cloudTime = entry.modifiedTime ?? now;
+      final cloudFormatted = _formatDateTime(cloudTime);
+      final cloudEpochMs = cloudTime.millisecondsSinceEpoch;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyLastBackupTime, formattedLocalRestore);
+      await prefs.setString(_keyLastCloudBackupTime, cloudFormatted);
+      await prefs.setInt(_keyLastCloudBackupEpoch, cloudEpochMs);
+      await prefs.setString(_keyLastSyncedCloudFileId, entry.id);
+      await prefs.setBool(_keyDirtyFlag, false);
+      await prefs.remove(_keyLastCloudError);
+
+      _lastBackupTimestamp = formattedLocalRestore;
+      _lastCloudBackupTimestamp = cloudFormatted;
+      _lastCloudBackupEpochMs = cloudEpochMs;
+      _lastSyncedCloudFileId = entry.id;
+      _lastCloudCheckAt = now;
+      _hasUnsyncedChanges = false;
+      _pendingConflictCloudEntry = null;
+      _pendingConflictLocalSummary = null;
+      _cloudStatus = CloudBackupStatus.synced;
+      _lastCloudError = null;
+    } finally {
+      _isRestoring = prevRestoring;
+      if (downloadedFile != null && await downloadedFile.exists()) {
+        try {
+          await downloadedFile.delete();
+        } catch (_) {}
+      }
     }
   }
 
@@ -376,54 +879,50 @@ class BackupService extends ChangeNotifier {
 
   Future<bool> restoreFromGoogleDrive(DriveBackupEntry entry) async {
     await _initFuture;
-    _debounceTimer?.cancel();
+    cancelPendingDebounce();
     _isBusy = true;
     _isRestoring = true;
+    _cloudStatus = CloudBackupStatus.syncing;
     notifyListeners();
 
-    File? downloadedFile;
     try {
-      final tempDir = await getTemporaryDirectory();
-      final tempPath = p.join(
-        tempDir.path,
-        'restore_${DateTime.now().millisecondsSinceEpoch}.db',
-      );
-
-      downloadedFile =
-          await _driveService.downloadBackupFile(entry.id, tempPath);
-
-      await DatabaseHelper.instance.replaceDatabaseFile(downloadedFile);
-
-      final now = DateTime.now();
-      final formattedDate = _formatDateTime(now);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyLastBackupTime, formattedDate);
-      await prefs.setBool(_keyDirtyFlag, false);
-      _lastBackupTimestamp = formattedDate;
-      _hasUnsyncedChanges = false;
-      _cloudStatus = CloudBackupStatus.synced;
-      _lastCloudError = null;
+      await _restoreEntryInternal(entry);
       return true;
     } on DriveAuthExpiredException catch (e) {
       _cloudStatus = CloudBackupStatus.authRequired;
       _lastCloudError = e.message;
       return false;
     } on DriveOfflineException catch (e) {
+      _cloudStatus = _hasUnsyncedChanges
+          ? CloudBackupStatus.offlinePending
+          : CloudBackupStatus.idle;
       _lastCloudError = e.message;
       return false;
     } catch (e) {
+      _cloudStatus = CloudBackupStatus.error;
       _lastCloudError = e.toString();
       return false;
     } finally {
-      if (downloadedFile != null && await downloadedFile.exists()) {
-        try {
-          await downloadedFile.delete();
-        } catch (_) {}
-      }
       _isRestoring = false;
       _isBusy = false;
       notifyListeners();
     }
+  }
+
+  /// Resolves a cloud sync conflict by downloading the latest cloud backup.
+  Future<bool> resolveConflictUseCloud() async {
+    final entry = _pendingConflictCloudEntry ??
+        await _driveService.getLatestBackup();
+    if (entry == null) return false;
+    return restoreFromGoogleDrive(entry);
+  }
+
+  /// Resolves a cloud sync conflict by uploading the local database and overwriting cloud newest.
+  Future<bool> resolveConflictKeepLocalAndUpload() async {
+    return runAutoBackupIfNeeded(
+      force: true,
+      allowOverwriteConflict: true,
+    );
   }
 
   /// Export database backup file and share via WhatsApp, Email, USB, etc.
@@ -465,7 +964,7 @@ class BackupService extends ChangeNotifier {
 
   /// Import and restore database from a local backup .db file.
   Future<bool> importBackup() async {
-    _debounceTimer?.cancel();
+    cancelPendingDebounce();
     _isBusy = true;
     _isRestoring = true;
     notifyListeners();
@@ -492,6 +991,9 @@ class BackupService extends ChangeNotifier {
       await prefs.setBool(_keyDirtyFlag, true);
       _lastBackupTimestamp = formattedDate;
       _hasUnsyncedChanges = true;
+      if (isDriveConnected && _cloudStatus != CloudBackupStatus.conflict) {
+        _cloudStatus = CloudBackupStatus.offlinePending;
+      }
 
       return true;
     } catch (e) {
@@ -505,7 +1007,7 @@ class BackupService extends ChangeNotifier {
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    cancelPendingDebounce();
     super.dispose();
   }
 }

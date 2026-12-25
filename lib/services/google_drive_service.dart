@@ -531,6 +531,13 @@ class GoogleDriveService {
     }
   }
 
+  /// Returns the most recently modified backup in OfflineBillingBackups, or null if none exist.
+  Future<DriveBackupEntry?> getLatestBackup() async {
+    final list = await listBackups(maxResults: 1);
+    if (list.isEmpty) return null;
+    return list.first;
+  }
+
   Future<File> downloadBackupFile(String fileId, String destinationPath) async {
     auth.AuthClient? client;
     try {
